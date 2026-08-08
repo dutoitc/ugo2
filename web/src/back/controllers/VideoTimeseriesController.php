@@ -229,6 +229,7 @@ final class VideoTimeseriesController
                 FROM metric_snapshot ms
                 JOIN source_video sv ON sv.id = ms.source_video_id
                 WHERE sv.video_id = :vid
+                  AND sv.is_active = 1
                   AND ms.snapshot_at >= :fromTs
                   AND ms.snapshot_at <= :toTs
                   {$wherePlatforms}

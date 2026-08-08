@@ -1,33 +1,24 @@
 package ch.mno.ugo2.facebook;
 
 import ch.mno.ugo2.common.AbstractClient;
-import ch.mno.ugo2.util.SensitiveDataRedactor;
-import ch.mno.ugo2.facebook.dto.FbError;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpStatusCode;
 import ch.mno.ugo2.facebook.responses.FacebookPostsResponse;
+import ch.mno.ugo2.facebook.responses.FacebookVideoReference;
 import ch.mno.ugo2.facebook.responses.InsightsResponse;
 import ch.mno.ugo2.facebook.responses.VideoResponse;
-import lombok.RequiredArgsConstructor;
+import ch.mno.ugo2.util.SensitiveDataRedactor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.web.util.UriComponentsBuilder;
 import org.springframework.web.reactive.function.client.WebClient;
-import org.springframework.web.reactive.function.client.WebClientResponseException;
-import reactor.core.publisher.Flux;
+import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Optional;
-import java.io.IOException;
-import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Client Graph API minimaliste et typé.
@@ -82,77 +73,71 @@ public class FacebookClient extends AbstractClient {
         return get(uri, null, VideoResponse.class).retryWhen(retrySpec());
     }
 
-    public Mono<List<String>> videosUploaded(String version, String pageId, String accessToken) {
-        return fetchVideosPaginated(version, pageId, accessToken, "uploaded");
+    public Mono<List<FacebookVideoReference>> videosUploaded(String version, String pageId, String accessToken) {
+        return fetchUploadedVideosPage(
+                version,
+                pageId,
+                accessToken,
+                null,
+                new LinkedHashMap<>()
+        ).map(byId -> byId.entrySet().stream()
+                .map(entry -> new FacebookVideoReference(entry.getKey(), entry.getValue()))
+                .toList());
     }
 
-    public Mono<List<String>> videosReels(String version, String pageId, String accessToken) {
-        return fetchVideosPaginated(version, pageId, accessToken, "reels");
-    }
-
-    private Mono<List<String>> fetchVideosPaginated(
+    private Mono<Map<String, Boolean>> fetchUploadedVideosPage(
             String version,
             String pageId,
             String accessToken,
-            String type
+            String after,
+            Map<String, Boolean> byId
     ) {
-        List<String> out = new ArrayList<>();
+        URI uri = UriComponentsBuilder
+                .fromHttpUrl(BASE + "/" + version + "/" + pageId + "/videos")
+                .queryParam("type", "UPLOADED")
+                .queryParam("fields", "id,published")
+                .queryParam("limit", 100)
+                .queryParam("access_token", accessToken)
+                .queryParamIfPresent("after", Optional.ofNullable(after))
+                .build(true)
+                .toUri();
 
-        return Flux.generate(
-                        () -> null,   // état initial = after=null
-                        (after, sink) -> {
-
-                            URI uri = UriComponentsBuilder
-                                    .fromHttpUrl(BASE + "/" + version + "/" + pageId + "/videos")
-                                    .queryParam("type", type)
-                                    .queryParam("fields", "id")
-                                    .queryParam("limit", 100)
-                                    .queryParam("access_token", accessToken)
-                                    .queryParamIfPresent("after", Optional.ofNullable(after))
-                                    .build(true)
-                                    .toUri();
-
-                            log.debug("Calling {}", SensitiveDataRedactor.redact(uri.toString()));
-
-                            try {
-                                Map json = get(uri, null, Map.class).block();
-
-                                // --- DATA
-                                List<Map<String, Object>> data = (List<Map<String, Object>>) json.get("data");
-                                if (data != null) {
-                                    for (var item : data) {
-                                        Object id = item.get("id");
-                                        if (id != null) out.add(id.toString());
-                                    }
-                                }
-
-                                // --- PAGING
-                                String nextAfter = null;
-                                Map<String, Object> paging = (Map<String, Object>) json.get("paging");
-                                if (paging != null) {
-                                    Map<String, Object> cursors =
-                                            (Map<String, Object>) paging.get("cursors");
-                                    if (cursors != null && cursors.get("after") != null) {
-                                        nextAfter = cursors.get("after").toString();
-                                    }
-                                }
-
-                                if (nextAfter == null) {
-                                    sink.complete();
-                                } else {
-                                    sink.next(nextAfter);
-                                }
-
-                                return nextAfter;
-                            } catch (Exception ex) {
-                                sink.error(ex);
-                                return after;
-                            }
-                        })
-                .then(Mono.fromCallable(() -> out))
-                .retryWhen(retrySpec());
+        log.debug("Calling {}", SensitiveDataRedactor.redact(uri.toString()));
+        return get(uri, null, Map.class)
+                .retryWhen(retrySpec())
+                .flatMap(json -> {
+                    addUploadedVideos(json, byId);
+                    String nextAfter = nextAfter(json);
+                    if (nextAfter == null) return Mono.just(byId);
+                    return fetchUploadedVideosPage(version, pageId, accessToken, nextAfter, byId);
+                });
     }
 
+    private static void addUploadedVideos(Map<?, ?> json, Map<String, Boolean> byId) {
+        if (json == null) return;
+        Object rawData = json.get("data");
+        if (!(rawData instanceof List<?> data)) return;
+
+        for (Object rawItem : data) {
+            if (!(rawItem instanceof Map<?, ?> item)) continue;
+            Object id = item.get("id");
+            if (id == null) continue;
+            Object published = item.get("published");
+            String videoId = id.toString();
+            Boolean publishedValue = published instanceof Boolean value ? value : null;
+            if (!byId.containsKey(videoId) || Boolean.FALSE.equals(publishedValue)) {
+                // Si Meta répète un ID avec des états contradictoires, false l'emporte.
+                byId.put(videoId, publishedValue);
+            }
+        }
+    }
+
+    private static String nextAfter(Map<?, ?> json) {
+        if (json == null || !(json.get("paging") instanceof Map<?, ?> paging)) return null;
+        if (!(paging.get("cursors") instanceof Map<?, ?> cursors)) return null;
+        Object after = cursors.get("after");
+        return after == null ? null : after.toString();
+    }
 
 
 

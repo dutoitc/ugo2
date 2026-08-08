@@ -6,6 +6,7 @@ import ch.mno.ugo2.config.FacebookProps;
 import ch.mno.ugo2.dto.MetricsUpsertItem;
 import ch.mno.ugo2.dto.SourceUpsertItem;
 import ch.mno.ugo2.facebook.responses.FacebookPostsResponse;
+import ch.mno.ugo2.facebook.responses.FacebookVideoReference;
 import ch.mno.ugo2.facebook.responses.InsightMetric;
 import ch.mno.ugo2.facebook.responses.InsightsResponse;
 import ch.mno.ugo2.facebook.responses.VideoResponse;
@@ -36,11 +37,14 @@ public class FacebookCollectorService {
      */
     public int collect() {
         Set<String> allVideoIds = new LinkedHashSet<>();
+        Set<String> unpublishedVideoIds = new LinkedHashSet<>();
         int successfulPages = 0;
         Exception lastPageError = null;
         for (String pageId : cfg.getPageIds()) {
             try {
-                allVideoIds.addAll(discoverVideoIdsForPage(pageId));
+                PageDiscovery discovery = discoverVideoIdsForPage(pageId);
+                allVideoIds.addAll(discovery.activeIds());
+                unpublishedVideoIds.addAll(discovery.inactiveIds());
                 successfulPages++;
             } catch (Exception e) {
                 lastPageError = e;
@@ -50,6 +54,8 @@ public class FacebookCollectorService {
         if (successfulPages == 0 && lastPageError != null) {
             throw new IllegalStateException("Facebook collection failed for every configured page", lastPageError);
         }
+        allVideoIds.removeAll(unpublishedVideoIds);
+        deactivateUnpublishedSources(unpublishedVideoIds);
         if (allVideoIds.isEmpty()) return 0;
 
         int cap = Math.max(1, cfg.getMaxVideosPerRun());
@@ -113,21 +119,23 @@ public class FacebookCollectorService {
     /**
      * Découverte d’IDs vidéo via:
      * - /published_posts   → vidéo visibles dans la timeline
-     * - /videos?type=uploaded → toutes les vidéos natives (même anciennes)
+     * - /videos?type=UPLOADED → vidéos natives, filtrées sur published=true
      */
-    private List<String> discoverVideoIdsForPage(String pageId) {
-        Set<String> out = new LinkedHashSet<>();
+    private PageDiscovery discoverVideoIdsForPage(String pageId) {
+        Set<String> active = new LinkedHashSet<>();
         final String version = cfg.getApiVersion();
         final String token = cfg.getAccessToken();
 
-        out.addAll(findVideos(pageId, version, token, cfg.getPageSize(), null));
-        out.addAll(findUploaded(pageId, version, token));
-        out.addAll(findReels(pageId, version, token));
+        active.addAll(findVideos(pageId, version, token, cfg.getPageSize(), null));
+        UploadSelection uploaded = classifyUploaded(findUploaded(pageId, version, token));
+        active.addAll(uploaded.activeIds());
+        active.removeAll(uploaded.inactiveIds());
 
-        return out.stream()
+        List<String> selectedActive = active.stream()
                 .distinct()
                 .limit(cfg.getMaxVideosPerRun())
                 .toList();
+        return new PageDiscovery(selectedActive, uploaded.inactiveIds());
     }
 
     /** /published_posts (pagination) */
@@ -198,10 +206,10 @@ public class FacebookCollectorService {
     }
 
 
-    /** videos?type=uploaded */
-    private List<String> findUploaded(String pageId, String version, String token) {
+    /** videos?type=UPLOADED */
+    private List<FacebookVideoReference> findUploaded(String pageId, String version, String token) {
         try {
-            List<String> uploaded = fb.videosUploaded(version, pageId, token)
+            List<FacebookVideoReference> uploaded = fb.videosUploaded(version, pageId, token)
                     .blockOptional()
                     .orElse(List.of());
             log.info("FindUploaded returned {}", uploaded.size());
@@ -212,19 +220,42 @@ public class FacebookCollectorService {
         return List.of();
     }
 
-    /** videos?type=reels */
-    private List<String> findReels(String pageId, String version, String token) {
-        try {
-            List<String> reels = fb.videosReels(version, pageId, token)
-                    .blockOptional()
-                    .orElse(List.of());
-            log.info("FindReels returned {}", reels.size());
-            return reels;
-        } catch (Exception e) {
-            log.warn("[FB] page {} /videos?type=reels failed: {}", pageId, SensitiveDataRedactor.redact(e));
+    static UploadSelection classifyUploaded(Collection<FacebookVideoReference> uploaded) {
+        Set<String> active = new LinkedHashSet<>();
+        Set<String> inactive = new LinkedHashSet<>();
+        if (uploaded == null) return new UploadSelection(List.of(), List.of());
+
+        for (FacebookVideoReference video : uploaded) {
+            if (video == null || StringUtils.isBlank(video.id())) continue;
+            if (Boolean.FALSE.equals(video.published())) {
+                inactive.add(video.id());
+            } else {
+                // En l'absence du champ, conserver le comportement historique.
+                active.add(video.id());
+            }
         }
-        return List.of();
+        active.removeAll(inactive);
+        return new UploadSelection(List.copyOf(active), List.copyOf(inactive));
     }
+
+    private void deactivateUnpublishedSources(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        List<SourceUpsertItem> sources = ids.stream()
+                .filter(StringUtils::isNotBlank)
+                .map(id -> SourceUpsertItem.builder()
+                        .platform("FACEBOOK")
+                        .platform_source_id(id)
+                        .is_active(0)
+                        .build())
+                .toList();
+        if (sources.isEmpty()) return;
+        sink.batchUpsertSources(sources);
+        log.info("[FB] deactivated {} unpublished upload alias(es)", sources.size());
+    }
+
+    record UploadSelection(List<String> activeIds, List<String> inactiveIds) {}
+
+    private record PageDiscovery(List<String> activeIds, List<String> inactiveIds) {}
 
 
     /**
