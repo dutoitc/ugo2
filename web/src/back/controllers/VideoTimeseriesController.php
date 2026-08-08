@@ -60,8 +60,11 @@ final class VideoTimeseriesController
             $videoId, $fromStr, $toStr, $tsExpr, $metricExpr, $platforms
         );
 
-        $global = $this->sumPlatformsPerBucket($byPlatform);
         $this->warnIfNonMonotonic($byPlatform);
+        if (in_array($metric, ['views_native', 'total_watch_seconds'], true)) {
+            $byPlatform = $this->enforceCumulativeFloor($byPlatform);
+        }
+        $global = $this->sumPlatformsPerBucket($byPlatform);
 
         if ($agg === 'cumsum') {
             $global = $this->cumsum($global);
@@ -269,14 +272,35 @@ final class VideoTimeseriesController
         sort($tsList);
 
         $out = [];
+        $latest = [];
         foreach ($tsList as $ts) {
-            $sum = 0;
-            foreach ($index as $map) {
-                $sum += $map[$ts] ?? 0;
+            foreach ($index as $platform => $map) {
+                if (array_key_exists($ts, $map)) {
+                    $latest[$platform] = $map[$ts];
+                }
             }
-            $out[] = ['ts' => $ts, 'value' => $sum];
+
+            // Les collecteurs ne publient pas nécessairement dans la même heure.
+            // Une plateforme absente du bucket conserve donc sa dernière valeur connue.
+            $out[] = ['ts' => $ts, 'value' => array_sum($latest)];
         }
         return $out;
+    }
+
+    private function enforceCumulativeFloor(array $byPlatform): array
+    {
+        foreach ($byPlatform as $platform => $rows) {
+            $latest = null;
+            foreach ($rows as $i => $row) {
+                $value = (int)$row['value'];
+                if ($latest !== null && $value < $latest) {
+                    $byPlatform[$platform][$i]['value'] = $latest;
+                    continue;
+                }
+                $latest = $value;
+            }
+        }
+        return $byPlatform;
     }
 
     private function cumsum(array $points): array {

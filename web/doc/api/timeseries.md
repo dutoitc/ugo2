@@ -38,3 +38,5 @@ GET /api/v1/video/42/timeseries?metric=views_native&interval=hour&range=7d&inclu
 ```
 
 Lorsque `include=percentiles` est demandé pour `views_native`, la réponse peut aussi contenir `percentiles` par plateforme. L’endpoint ne possède pas de variante `/video/timeseries?id=...` dans le routeur actuel.
+
+La série globale additionne, pour chaque bucket, la dernière valeur connue de chaque plateforme. Les métriques cumulatives (`views_native` et `total_watch_seconds`) conservent aussi leur maximum précédent. Une collecte décalée ou un zéro temporaire ne provoque donc pas de chute artificielle.
