@@ -9,12 +9,12 @@ Chaque item tolère plusieurs alias d’entrée et est inséré ou mis à jour.
 - platform: valeur par défaut YOUTUBE, uppercased.
 - platform_video_id: pris depuis le premier présent parmi
 - platform_video_id → platformId → platform_source_id → id (obligatoire au final).
-- platform_format: platform_format ou media_type; valeurs permises: VIDEO|SHORT|REEL (fallback VIDEO).
+- platform_format: platform_format ou media_type; valeurs permises: VIDEO|SHORT|REEL.
 - platform_channel_id: optionnel.
 - url: url ou permalink_url.
 - published_at: published_at ou publishedAt (ISO-8601 → DATETIME en UTC, secondes, sans millisecondes).
 - duration_seconds: entier optionnel.
-- is_active: fixé à 1 lors de l’insert; reste à 1 lors de l’update via l’upsert (cf. SQL).
+- is_active: 0 ou 1, actif par défaut. Un upsert partiel peut désactiver une source sans effacer ses métadonnées existantes.
 
 ### Exemple
 

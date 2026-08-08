@@ -116,7 +116,7 @@ final class VideosController
         $roll = $st->fetch(\PDO::FETCH_ASSOC);
 
         // Sources liées
-        $st = $pdo->prepare('SELECT id, platform, platform_format, platform_channel_id, platform_video_id, title, url, etag, published_at, duration_seconds, is_active FROM source_video WHERE video_id = ? ORDER BY platform, platform_format, id');
+        $st = $pdo->prepare('SELECT id, platform, platform_format, platform_channel_id, platform_video_id, title, url, etag, published_at, duration_seconds, is_active FROM source_video WHERE video_id = ? AND is_active = 1 ORDER BY platform, platform_format, id');
         $st->execute([$id]);
         $sources = $st->fetchAll(\PDO::FETCH_ASSOC);
 
@@ -202,7 +202,9 @@ final class VideosController
                     OR v2.duration_seconds IS NULL
                     OR ABS(CONVERT(v1.duration_seconds, SIGNED) - CONVERT(v2.duration_seconds, SIGNED)) < ?
                    )
-            WHERE (
+            WHERE v1.is_active = 1
+              AND v2.is_active = 1
+              AND (
                     v1.video_id IS NULL
                     OR v2.video_id IS NULL
                     OR v1.video_id != v2.video_id

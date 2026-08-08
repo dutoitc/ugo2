@@ -18,6 +18,7 @@ public class SourceUpsertItem {
     private Integer is_teaser;        // 0/1
     private Long video_id;            // nullable
     private Integer locked;           // 0/1
+    private Integer is_active;         // 0/1; null = actif par défaut côté API
 
     @JsonProperty("externalId")
     public String getExternalId() {

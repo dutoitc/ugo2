@@ -74,7 +74,7 @@ final class SourcesIngestController
     /**
      * POST /api/v1/sources:batchUpsert
      * Entrée:
-     *   { "sources":[ { platform, platformId, title?, description?, url?, media_type?, duration_seconds?, publishedAt?, etag? }, ... ] }
+     *   { "sources":[ { platform, platformId, title?, description?, url?, media_type?, duration_seconds?, publishedAt?, etag?, is_active? }, ... ] }
      * Upsert sur (platform, platform_source_id).
      */
     public function batchUpsert(): void
@@ -95,16 +95,16 @@ final class SourcesIngestController
       (platform, platform_format, platform_channel_id, platform_video_id,
        title, description, url, etag, published_at, duration_seconds, is_active)
     VALUES
-      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON DUPLICATE KEY UPDATE
-      platform_format = VALUES(platform_format),
-      platform_channel_id = VALUES(platform_channel_id),
-      title = VALUES(title),
-      description = VALUES(description),
-      url = VALUES(url),
-      etag = VALUES(etag),
-      published_at = VALUES(published_at),
-      duration_seconds = VALUES(duration_seconds),
+      platform_format = IF(VALUES(is_active) = 0, platform_format, VALUES(platform_format)),
+      platform_channel_id = IF(VALUES(is_active) = 0, platform_channel_id, VALUES(platform_channel_id)),
+      title = IF(VALUES(is_active) = 0, title, VALUES(title)),
+      description = IF(VALUES(is_active) = 0, description, VALUES(description)),
+      url = IF(VALUES(is_active) = 0, url, VALUES(url)),
+      etag = IF(VALUES(is_active) = 0, etag, VALUES(etag)),
+      published_at = IF(VALUES(is_active) = 0, published_at, VALUES(published_at)),
+      duration_seconds = IF(VALUES(is_active) = 0, duration_seconds, VALUES(duration_seconds)),
       is_active = VALUES(is_active)
     SQL;
 
@@ -125,10 +125,10 @@ final class SourcesIngestController
             if ($platformVideoId === '') { $skipped++; continue; }
 
             // format / media-type
-            $platformFormat = $this->normalizeFormat(
-                $s['platform_format'] ?? null,
-                $s['media_type'] ?? null
-            );
+            $hasFormat = isset($s['platform_format']) || isset($s['media_type']);
+            $platformFormat = $hasFormat
+                ? $this->normalizeFormat($s['platform_format'] ?? null, $s['media_type'] ?? null)
+                : null;
 
             $platformChannelId = isset($s['platform_channel_id']) ? (string)$s['platform_channel_id'] : null;
 
@@ -141,6 +141,9 @@ final class SourcesIngestController
 
             $etag         = isset($s['etag']) ? (string)$s['etag'] : null;
             $duration     = isset($s['duration_seconds']) ? (int)$s['duration_seconds'] : null;
+            $isActive     = !array_key_exists('is_active', $s) || $s['is_active'] === null
+                ? 1
+                : ((int)$s['is_active'] === 0 ? 0 : 1);
 
             // published_at / publishedAt (ISO-8601 -> DATETIME)
             $publishedAtIso = $s['published_at'] ?? $s['publishedAt'] ?? null;
@@ -157,7 +160,8 @@ final class SourcesIngestController
                     $url,
                     $etag,
                     $publishedAt,
-                    $duration
+                    $duration,
+                    $isActive
                 ]);
             } catch (\PDOException $e) {
                 // log utile pour debug
