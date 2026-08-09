@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, inject, signal } from '@angular/core';
+import { Component, OnInit, OnDestroy, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { HmsPipe } from '../shared/pipes/hms.pipe';
@@ -10,6 +10,11 @@ import VideoDetailAdapter from '../adapters/video-detail.adapter';
 import { TimeseriesPoint, LatestRowVm, ReactionsRowVm } from '../models/video-detail.vm';
 import { VideoDetailResponse } from '../models';
 import { BackendTimeseriesPoint, VideoTimeseriesResponse } from '../services/api.models'; // adapte l'import
+import {
+  buildPlatformVideoAdvice,
+  PlatformVideoAdvice,
+  VideoAdviceInput,
+} from '../services/video-advice.service';
 
 
 @Component({
@@ -24,6 +29,39 @@ private route = inject(ActivatedRoute);
 private api = inject(ApiService);
 
 readonly data = signal<VideoDetailResponse | null>(null);
+private readonly timeseriesRevision = signal(0);
+
+readonly adviceByPlatform = computed<PlatformVideoAdvice[]>(() => {
+  this.timeseriesRevision();
+  const detail = this.data();
+  if (!detail) return [];
+
+  return detail.sources
+    .filter(source => !!source.latest)
+    .map(source => {
+      const latest = source.latest!;
+      const duration = this.firstNumber(
+        latest.length_seconds,
+        source.duration_seconds,
+        detail.video.duration_seconds,
+      );
+
+      const input: VideoAdviceInput = {
+        platform: source.platform,
+        format: source.platform_format,
+        durationSeconds: duration,
+        views: this.firstNumber(latest.views_native, latest.reach),
+        likes: this.optionalNumber(latest.likes),
+        comments: this.optionalNumber(latest.comments),
+        shares: this.optionalNumber(latest.shares),
+        avgWatchSeconds: this.optionalNumber(latest.avg_watch_seconds),
+        avgWatchRatio: this.optionalNumber(latest.avg_watch_ratio),
+        engagementRate: this.optionalNumber(latest.engagement_rate),
+        benchmark: this.benchmarkFor(source.platform),
+      };
+      return buildPlatformVideoAdvice(input);
+    });
+});
 
 private videoId = 0;
 gran: 'hour' | 'day' = 'hour';
@@ -95,6 +133,7 @@ trackByPlatform(index: number, item: any): string {
           this._bandsByPf.set(pf, b);
         }
       }
+      this.timeseriesRevision.update(value => value + 1);
     },
     error: (err) => console.error('[video-detail] getVideoTimeseries failed', err),
   });
@@ -135,6 +174,34 @@ private alignByTimeCarry(base: TimeseriesPoint[], band: TimeseriesPoint[]): Time
   private n(x: any): number {
     const v = Number(x || 0);
     return Number.isFinite(v) ? v : 0;
+  }
+
+  private optionalNumber(value: unknown): number | null {
+    if (value == null || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  private firstNumber(...values: unknown[]): number | null {
+    for (const value of values) {
+      const n = this.optionalNumber(value);
+      if (n != null) return n;
+    }
+    return null;
+  }
+
+  private benchmarkFor(platform: string): VideoAdviceInput['benchmark'] {
+    const key = (platform || '').toUpperCase();
+    const raw = this.ts?.percentiles?.[key];
+    const bands = this._bandsByPf.get(key);
+    const p25 = bands?.p25.at(-1)?.[1];
+    const p75 = bands?.p75.at(-1)?.[1];
+    if (!raw || p25 == null || p75 == null) return null;
+    return { p25, p75, sampleSize: raw.count_videos };
+  }
+
+  hasFacebookSource(): boolean {
+    return this.data()?.sources.some(source => source.platform.toUpperCase() === 'FACEBOOK') ?? false;
   }
 
   toLocal(dt: string | null | undefined): string {

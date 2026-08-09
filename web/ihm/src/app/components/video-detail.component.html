@@ -15,6 +15,47 @@
   <div><b>Taux d’engagement:</b> {{ rollEngRate() }}</div>
 </div>
 
+<section class="card wide block advice" *ngIf="adviceByPlatform() as platformAdvices">
+  <ng-container *ngIf="platformAdvices.length">
+    <div class="advice-heading">
+      <div>
+        <h3>Comment améliorer cette vidéo ?</h3>
+        <p>Diagnostic rapide à partir des dernières métriques disponibles.</p>
+      </div>
+    </div>
+
+    <article class="advice-platform" *ngFor="let advice of platformAdvices">
+      <header>
+        <h4>{{ advice.platform }}<span *ngIf="advice.format"> · {{ advice.format }}</span></h4>
+        <div class="advice-metrics">
+          <span>{{ advice.views | intFr }} vues</span>
+          <span *ngIf="advice.retentionRate !== null">Rétention {{ advice.retentionRate | percent:'1.0-0' }}</span>
+          <span *ngIf="advice.engagementRate !== null">Engagement {{ advice.engagementRate | percent:'1.0-1' }}</span>
+          <span *ngIf="advice.sampleLimited" class="sample-warning">Échantillon faible</span>
+        </div>
+      </header>
+
+      <div class="advice-grid">
+        <div
+          *ngFor="let item of advice.items"
+          [ngClass]="['advice-item', 'tone-' + item.tone]"
+        >
+          <h5>{{ item.title }}</h5>
+          <p>{{ item.diagnosis }}</p>
+          <p class="advice-action"><b>À faire :</b> {{ item.action }}</p>
+        </div>
+      </div>
+    </article>
+
+    <p class="advice-note">
+      La rétention moyenne ne permet pas de localiser précisément une chute : une courbe seconde par seconde reste nécessaire pour confirmer le hook ou la fin.
+    </p>
+    <p class="advice-note" *ngIf="hasFacebookSource()">
+      Facebook : les partages sont globaux. Meta ne permet plus d’attribuer automatiquement les vues et commentaires aux groupes où la publication a été relayée.
+    </p>
+  </ng-container>
+</section>
+
 <div class="card wide block">
   <h3>Evolution des vues (global)</h3>
   <app-time-series-chart [series]="globalViewsSeries()" [height]="240" [renderer]="'svg'"></app-time-series-chart>
